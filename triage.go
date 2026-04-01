@@ -151,29 +151,73 @@ func (m triageModel) View() string {
 		height = 24
 	}
 
-	// Reserve rows for the bottom bar.
-	hintsHeight := 3 // border + hints + border
-	mainHeight := height - hintsHeight
-	if mainHeight < 5 {
-		mainHeight = 5
+	// The outer box border takes 2 columns and 2 rows.
+	innerWidth := width - 2
+	// Reserve 1 row for the horizontal rule and 1 row for hints.
+	innerHeight := height - 2 - 1 - 1
+	if innerHeight < 5 {
+		innerHeight = 5
 	}
 
-	// Split width: ~65% left, ~35% right, minus borders.
-	sidebarWidth := width * 35 / 100
-	if sidebarWidth < 20 {
-		sidebarWidth = 20
+	// Split inner width: ~65% left, ~35% right, minus 1 for the vertical divider.
+	sidebarWidth := innerWidth * 35 / 100
+	if sidebarWidth < 18 {
+		sidebarWidth = 18
 	}
-	cardWidth := width - sidebarWidth
+	cardWidth := innerWidth - sidebarWidth - 1 // -1 for │ divider
 
 	file := m.files[m.index]
-	leftPane := m.renderFileCard(file, cardWidth, mainHeight)
-	rightPane := m.renderSidebar(sidebarWidth, mainHeight)
+	leftContent := m.renderFileCard(file, cardWidth, innerHeight)
+	rightContent := m.renderSidebar(sidebarWidth, innerHeight)
 
-	mainRow := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane)
+	// Build each row of the main area by joining left │ right.
+	leftLines := strings.Split(leftContent, "\n")
+	rightLines := strings.Split(rightContent, "\n")
+	for len(leftLines) < innerHeight {
+		leftLines = append(leftLines, strings.Repeat(" ", cardWidth))
+	}
+	for len(rightLines) < innerHeight {
+		rightLines = append(rightLines, strings.Repeat(" ", sidebarWidth))
+	}
 
-	hints := m.renderKeyHints(width)
+	var mainRows strings.Builder
+	for i := 0; i < innerHeight; i++ {
+		l := padRight(leftLines[i], cardWidth)
+		r := padRight(rightLines[i], sidebarWidth)
+		mainRows.WriteString(l + "│" + r)
+		if i < innerHeight-1 {
+			mainRows.WriteString("\n")
+		}
+	}
 
-	bg := lipgloss.JoinVertical(lipgloss.Left, mainRow, hints)
+	// Horizontal rule between main area and hints.
+	hr := "├" + strings.Repeat("─", cardWidth) + "┴" + strings.Repeat("─", sidebarWidth) + "┤"
+
+	// Hints row.
+	dimStyle := lipgloss.NewStyle().Faint(true)
+	hints := dimStyle.Render("[D] Trash  [X] Delete  [M] Move  [K] Keep  [S] Skip  [Q] Done  [Esc] Save & Quit")
+	hintsVis := lipgloss.Width(hints)
+	leftPad := (innerWidth - hintsVis) / 2
+	if leftPad < 0 {
+		leftPad = 0
+	}
+	hintsLine := padRight(strings.Repeat(" ", leftPad)+hints, innerWidth)
+
+	// Assemble with outer border.
+	topBorder := "╭" + strings.Repeat("─", cardWidth) + "┬" + strings.Repeat("─", sidebarWidth) + "╮"
+	botBorder := "╰" + strings.Repeat("─", innerWidth) + "╯"
+
+	var out strings.Builder
+	out.WriteString(topBorder + "\n")
+	lines := strings.Split(mainRows.String(), "\n")
+	for _, line := range lines {
+		out.WriteString("│" + line + "│\n")
+	}
+	out.WriteString(hr + "\n")
+	out.WriteString("│" + hintsLine + "│\n")
+	out.WriteString(botBorder)
+
+	bg := out.String()
 
 	if m.moverActive {
 		overlay := m.mover.View()
@@ -183,6 +227,15 @@ func (m triageModel) View() string {
 	}
 
 	return bg
+}
+
+func padRight(s string, w int) string {
+	// Compute visible width using lipgloss.
+	vis := lipgloss.Width(s)
+	if vis >= w {
+		return s
+	}
+	return s + strings.Repeat(" ", w-vis)
 }
 
 func (m triageModel) renderEmpty() string {
@@ -198,19 +251,12 @@ func (m triageModel) renderFileCard(f FileInfo, w, h int) string {
 	dimStyle := lipgloss.NewStyle().Faint(true)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n", nameStyle.Render(f.Name))
-	fmt.Fprintf(&b, "%s  %s\n", dimStyle.Render(FormatSize(f.Size)), dimStyle.Render(FormatAge(f.ModTime)))
+	fmt.Fprintf(&b, " %s\n", nameStyle.Render(f.Name))
+	fmt.Fprintf(&b, " %s  %s\n", dimStyle.Render(FormatSize(f.Size)), dimStyle.Render(FormatAge(f.ModTime)))
 	fmt.Fprintf(&b, "\n")
-	fmt.Fprintf(&b, "%s", dimStyle.Render(fmt.Sprintf("File %d of %d", m.index+1, len(m.files))))
+	fmt.Fprintf(&b, " %s", dimStyle.Render(fmt.Sprintf("File %d of %d", m.index+1, len(m.files))))
 
-	style := lipgloss.NewStyle().
-		Width(w - 2).
-		Height(h - 2).
-		Padding(1, 2).
-		Border(lipgloss.RoundedBorder()).
-		BorderRight(false)
-
-	return style.Render(b.String())
+	return b.String()
 }
 
 func (m triageModel) renderSidebar(w, h int) string {
@@ -247,57 +293,36 @@ func (m triageModel) renderSidebar(w, h int) string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\n", headerStyle.Render("Stats"))
+	fmt.Fprintf(&b, " %s\n\n", headerStyle.Render("Stats"))
 
 	remaining := len(m.files) - m.index
 	decided := trashCount + deleteCount + keepCount + skipCount + moveCount
-	fmt.Fprintf(&b, "Remaining  %s\n", dimStyle.Render(fmt.Sprintf("%d", remaining)))
-	fmt.Fprintf(&b, "Decided    %s\n", dimStyle.Render(fmt.Sprintf("%d", decided)))
+	fmt.Fprintf(&b, " Remaining  %s\n", dimStyle.Render(fmt.Sprintf("%d", remaining)))
+	fmt.Fprintf(&b, " Decided    %s\n", dimStyle.Render(fmt.Sprintf("%d", decided)))
 	fmt.Fprintf(&b, "\n")
 
 	if trashCount > 0 {
-		fmt.Fprintf(&b, "Trash   %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", trashCount)), dimStyle.Render(FormatSize(trashSize)))
+		fmt.Fprintf(&b, " Trash   %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", trashCount)), dimStyle.Render(FormatSize(trashSize)))
 	}
 	if deleteCount > 0 {
-		fmt.Fprintf(&b, "Delete  %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", deleteCount)), dimStyle.Render(FormatSize(deleteSize)))
+		fmt.Fprintf(&b, " Delete  %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", deleteCount)), dimStyle.Render(FormatSize(deleteSize)))
 	}
 	if moveCount > 0 {
-		fmt.Fprintf(&b, "Move    %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", moveCount)), dimStyle.Render(FormatSize(moveSize)))
+		fmt.Fprintf(&b, " Move    %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", moveCount)), dimStyle.Render(FormatSize(moveSize)))
 	}
 	if keepCount > 0 {
-		fmt.Fprintf(&b, "Keep    %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", keepCount)), dimStyle.Render(FormatSize(keepSize)))
+		fmt.Fprintf(&b, " Keep    %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", keepCount)), dimStyle.Render(FormatSize(keepSize)))
 	}
 	if skipCount > 0 {
-		fmt.Fprintf(&b, "Skip    %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", skipCount)), dimStyle.Render(FormatSize(skipSize)))
+		fmt.Fprintf(&b, " Skip    %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", skipCount)), dimStyle.Render(FormatSize(skipSize)))
 	}
 
 	queuedSize := trashSize + deleteSize
 	if queuedSize > 0 {
-		fmt.Fprintf(&b, "\n%s %s",
+		fmt.Fprintf(&b, "\n %s %s",
 			dimStyle.Render("Queued"),
 			FormatSize(queuedSize))
 	}
 
-	style := lipgloss.NewStyle().
-		Width(w - 2).
-		Height(h - 2).
-		Padding(1, 2).
-		Border(lipgloss.RoundedBorder()).
-		BorderLeft(false)
-
-	return style.Render(b.String())
-}
-
-func (m triageModel) renderKeyHints(w int) string {
-	dimStyle := lipgloss.NewStyle().Faint(true)
-	content := dimStyle.Render("[D] Trash  [X] Delete  [M] Move  [K] Keep  [S] Skip  [Q] Done  [Esc] Save & Quit")
-
-	style := lipgloss.NewStyle().
-		Width(w - 2).
-		Align(lipgloss.Center).
-		Padding(0, 1).
-		Border(lipgloss.RoundedBorder()).
-		BorderTop(false)
-
-	return style.Render(content)
+	return b.String()
 }
