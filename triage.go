@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -17,11 +18,13 @@ type triageModel struct {
 	height int
 }
 
+type triageDoneMsg struct{}
+
 func newTriageModel(dir string, files []FileInfo, st *State) triageModel {
-	// Filter out files that already have a keep decision.
+	// Filter out files that already have a decision.
 	var pending []FileInfo
 	for _, f := range files {
-		if d, ok := st.Decisions[f.Name]; ok && d.Action == ActionKeep {
+		if _, ok := st.Decisions[f.Name]; ok {
 			continue
 		}
 		pending = append(pending, f)
@@ -38,7 +41,39 @@ func (m triageModel) Init() tea.Cmd {
 	return nil
 }
 
+func (m triageModel) decide(action Action) (triageModel, tea.Cmd) {
+	file := m.files[m.index]
+	m.state.Decisions[file.Name] = Decision{
+		Action:    action,
+		DecidedAt: time.Now(),
+	}
+
+	m.index++
+	if m.index >= len(m.files) {
+		return m, func() tea.Msg { return triageDoneMsg{} }
+	}
+	return m, nil
+}
+
 func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if len(m.files) == 0 {
+		return m, nil
+	}
+
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "k", "K":
+			return m.decide(ActionKeep)
+		case "d", "D":
+			return m.decide(ActionTrash)
+		case "x", "X":
+			return m.decide(ActionDelete)
+		case "q", "Q":
+			return m, func() tea.Msg { return triageDoneMsg{} }
+		}
+	}
+
 	return m, nil
 }
 
@@ -91,5 +126,5 @@ func (m triageModel) renderStatusBar() string {
 
 func (m triageModel) renderKeyHints() string {
 	style := lipgloss.NewStyle().Faint(true)
-	return style.Render("  [K] Keep  [D] Trash  [Esc] Save & Quit")
+	return style.Render("  [K] Keep  [D] Trash  [X] Delete  [Q] Done  [Esc] Save & Quit")
 }

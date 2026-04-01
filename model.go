@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -14,10 +16,13 @@ const (
 type model struct {
 	state   appState
 	triage  triageModel
+	summary summaryModel
 	dir     string
 	config  Config
+	files   []FileInfo
 	width   int
 	height  int
+	result  *CommitResult
 	err     error
 }
 
@@ -29,6 +34,7 @@ func newModel(dir string, cfg Config, files []FileInfo, st *State) model {
 		triage: newTriageModel(dir, files, st),
 		dir:    dir,
 		config: cfg,
+		files:  files,
 	}
 }
 
@@ -38,13 +44,6 @@ func (m model) Init() tea.Cmd {
 
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
-		m.triage.width = msg.Width
-		m.triage.height = msg.Height
-		return m, nil
-
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "ctrl+c":
@@ -53,11 +52,37 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		case "esc":
-			if err := SaveState(m.dir, m.triage.state); err != nil {
-				m.err = err
+			if m.state == stateTriage {
+				if err := SaveState(m.dir, m.triage.state); err != nil {
+					m.err = err
+				}
+				return m, tea.Quit
 			}
-			return m, tea.Quit
 		}
+
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.triage.width = msg.Width
+		m.triage.height = msg.Height
+		m.summary.height = msg.Height
+		return m, nil
+
+	case triageDoneMsg:
+		m.state = stateSummary
+		m.summary = newSummaryModel(m.dir, m.files, m.triage.state)
+		m.summary.height = m.height
+		return m, nil
+
+	case commitMsg:
+		result := CommitActions(m.dir, m.triage.state)
+		m.result = &result
+		// Clear decisions after commit so state file doesn't keep stale entries.
+		m.triage.state.Decisions = make(map[string]Decision)
+		if err := SaveState(m.dir, m.triage.state); err != nil {
+			m.err = err
+		}
+		return m, tea.Quit
 	}
 
 	switch m.state {
@@ -65,12 +90,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		updated, cmd := m.triage.Update(msg)
 		m.triage = updated.(triageModel)
 		return m, cmd
+	case stateSummary:
+		updated, cmd := m.summary.Update(msg)
+		m.summary = updated.(summaryModel)
+		return m, cmd
 	}
 
 	return m, nil
 }
 
 func (m model) View() string {
+	if m.result != nil {
+		return fmt.Sprintf("\n  %s\n\n", FormatCommitResult(*m.result))
+	}
+
 	if m.err != nil {
 		return "Error: " + m.err.Error() + "\n"
 	}
@@ -85,6 +118,8 @@ func (m model) View() string {
 	switch m.state {
 	case stateTriage:
 		return m.triage.View()
+	case stateSummary:
+		return m.summary.View()
 	default:
 		return ""
 	}

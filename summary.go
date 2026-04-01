@@ -1,0 +1,155 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+)
+
+type summaryModel struct {
+	dir    string
+	state  *State
+	files  []FileInfo
+	scroll int
+	height int
+}
+
+type commitMsg struct{}
+
+func newSummaryModel(dir string, files []FileInfo, st *State) summaryModel {
+	return summaryModel{
+		dir:   dir,
+		state: st,
+		files: files,
+	}
+}
+
+func (m summaryModel) Init() tea.Cmd {
+	return nil
+}
+
+func (m summaryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "y", "Y":
+			return m, func() tea.Msg { return commitMsg{} }
+		case "n", "N":
+			return m, tea.Quit
+		case "up", "k":
+			if m.scroll > 0 {
+				m.scroll--
+			}
+		case "down", "j":
+			m.scroll++
+		}
+	}
+	return m, nil
+}
+
+func (m summaryModel) View() string {
+	var trashCount, deleteCount, keepCount int
+	var trashSize, deleteSize int64
+
+	fileSizes := make(map[string]int64)
+	for _, f := range m.files {
+		fileSizes[f.Name] = f.Size
+	}
+
+	// Group files by action for the detail list.
+	grouped := map[Action][]string{}
+	for name, d := range m.state.Decisions {
+		size := fileSizes[name]
+		switch d.Action {
+		case ActionTrash:
+			trashCount++
+			trashSize += size
+		case ActionDelete:
+			deleteCount++
+			deleteSize += size
+		case ActionKeep:
+			keepCount++
+		}
+		grouped[d.Action] = append(grouped[d.Action], name)
+	}
+	for _, names := range grouped {
+		sort.Strings(names)
+	}
+
+	titleStyle := lipgloss.NewStyle().Bold(true).Padding(1, 2)
+	lineStyle := lipgloss.NewStyle().Padding(0, 2)
+	dimStyle := lipgloss.NewStyle().Faint(true)
+	sectionStyle := lipgloss.NewStyle().Bold(true).Padding(0, 2)
+
+	var lines []string
+
+	lines = append(lines, titleStyle.Render("Session Summary"))
+	lines = append(lines, "")
+
+	if trashCount > 0 {
+		lines = append(lines, lineStyle.Render(fmt.Sprintf("Trash     %d files   (%s)", trashCount, FormatSize(trashSize))))
+	}
+	if deleteCount > 0 {
+		lines = append(lines, lineStyle.Render(fmt.Sprintf("Delete    %d files   (%s)", deleteCount, FormatSize(deleteSize))))
+	}
+	if keepCount > 0 {
+		lines = append(lines, lineStyle.Render(fmt.Sprintf("Keep      %d files", keepCount)))
+	}
+
+	if trashCount == 0 && deleteCount == 0 && keepCount == 0 {
+		lines = append(lines, lineStyle.Render("No decisions made."))
+		lines = append(lines, "")
+		lines = append(lines, dimStyle.Padding(0, 2).Render("Confirm and apply? [Y / N]"))
+		return strings.Join(lines, "\n")
+	}
+
+	// Detail list grouped by action.
+	lines = append(lines, "")
+
+	actionOrder := []struct {
+		action Action
+		label  string
+	}{
+		{ActionTrash, "Trash"},
+		{ActionDelete, "Delete"},
+		{ActionKeep, "Keep"},
+	}
+
+	for _, ao := range actionOrder {
+		names := grouped[ao.action]
+		if len(names) == 0 {
+			continue
+		}
+		lines = append(lines, sectionStyle.Render(ao.label+":"))
+		for _, name := range names {
+			size := fileSizes[name]
+			lines = append(lines, lineStyle.Render(fmt.Sprintf("  %s  %s", name, dimStyle.Render(FormatSize(size)))))
+		}
+		lines = append(lines, "")
+	}
+
+	lines = append(lines, dimStyle.Padding(0, 2).Render("Confirm and apply? [Y / N]  |  Scroll: Up/Down"))
+
+	// Apply scrolling: reserve space for visible area.
+	visible := m.height
+	if visible <= 0 {
+		visible = 30
+	}
+	// Clamp scroll.
+	maxScroll := len(lines) - visible
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if m.scroll > maxScroll {
+		m.scroll = maxScroll
+	}
+
+	end := m.scroll + visible
+	if end > len(lines) {
+		end = len(lines)
+	}
+	return strings.Join(lines[m.scroll:end], "\n")
+}
