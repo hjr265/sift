@@ -8,10 +8,16 @@ import (
 )
 
 type Config struct {
-	DefaultDir        string   `toml:"default_dir"`
-	SkipResurfaceDays int      `toml:"skip_resurface_days"`
-	DefaultDeleteMode string   `toml:"default_delete_mode"`
-	Favorites         favorites `toml:"favorites"`
+	DefaultDir        string      `toml:"default_dir"`
+	SkipResurfaceDays int         `toml:"skip_resurface_days"`
+	DefaultDeleteMode string      `toml:"default_delete_mode"`
+	Favorites         favorites   `toml:"favorites"`
+	FileManager       fileManager `toml:"file_manager"`
+}
+
+type fileManager struct {
+	Enabled bool   `toml:"enabled"`
+	Command string `toml:"command"`
 }
 
 type favorites struct {

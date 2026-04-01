@@ -3,12 +3,15 @@ package main
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
+
+const fileMgrEntry = ">> Open in file manager"
 
 type moverModel struct {
 	input      string
@@ -19,18 +22,84 @@ type moverModel struct {
 	width      int
 	height     int
 	ready      bool
+	fileMgrCmd string // detected/configured file manager command, empty if none
 }
 
 type homeDirsMsg []string
 type moverPickedMsg struct{ dest string }
 type moverCancelMsg struct{}
+type moverFileMgrMsg struct{} // signals triage to launch the external file manager
 
-func newMoverModel(favorites []string) moverModel {
+func newMoverModel(favorites []string, fmCfg fileManager) moverModel {
+	cmd := resolveFileManager(fmCfg)
 	m := moverModel{
-		favorites: favorites,
+		favorites:  favorites,
+		fileMgrCmd: cmd,
 	}
 	m.refilter()
 	return m
+}
+
+// resolveFileManager returns the file manager command to use, or "" if none.
+func resolveFileManager(cfg fileManager) string {
+	if !cfg.Enabled {
+		return ""
+	}
+	if cfg.Command != "" {
+		return cfg.Command
+	}
+	// Auto-detect: yazi → ranger → lf → nnn
+	for _, name := range []string{"yazi", "ranger", "lf", "nnn"} {
+		if _, err := exec.LookPath(name); err == nil {
+			return name
+		}
+	}
+	return ""
+}
+
+type fileMgrResultMsg struct {
+	dest string
+}
+
+func launchFileManagerCmd(command string) tea.Cmd {
+	tmpFile, err := os.CreateTemp("", "sift-fm-*")
+	if err != nil {
+		return func() tea.Msg { return fileMgrResultMsg{} }
+	}
+	tmpPath := tmpFile.Name()
+	tmpFile.Close()
+
+	var cmd *exec.Cmd
+	switch command {
+	case "ranger":
+		cmd = exec.Command("ranger", "--choosedir="+tmpPath)
+	case "yazi":
+		cmd = exec.Command("yazi", "--cwd-file="+tmpPath)
+	case "lf":
+		cmd = exec.Command("lf", "-last-dir-path="+tmpPath)
+	case "nnn":
+		cmd = exec.Command("nnn")
+		cmd.Env = append(os.Environ(), "NNN_TMPFILE="+tmpPath)
+	default:
+		cmd = exec.Command("sh", "-c", command+" "+tmpPath)
+	}
+
+	ecmd := tea.ExecProcess(cmd, func(err error) tea.Msg {
+		defer os.Remove(tmpPath)
+		if err != nil {
+			return fileMgrResultMsg{}
+		}
+		data, err := os.ReadFile(tmpPath)
+		if err != nil {
+			return fileMgrResultMsg{}
+		}
+		dest := strings.TrimSpace(string(data))
+		if dest == "" {
+			return fileMgrResultMsg{}
+		}
+		return fileMgrResultMsg{dest: compactHome(dest)}
+	})
+	return ecmd
 }
 
 func scanHomeDirs() tea.Msg {
@@ -76,6 +145,11 @@ func (m *moverModel) refilter() {
 		}
 	}
 
+	// Append file manager option at the bottom if available and not filtering.
+	if m.fileMgrCmd != "" && query == "" {
+		m.filtered = append(m.filtered, fileMgrEntry)
+	}
+
 	if m.cursor >= len(m.filtered) {
 		m.cursor = len(m.filtered) - 1
 	}
@@ -104,6 +178,9 @@ func (m moverModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			dest := m.input
 			if len(m.filtered) > 0 {
 				dest = m.filtered[m.cursor]
+			}
+			if dest == fileMgrEntry {
+				return m, func() tea.Msg { return moverFileMgrMsg{} }
 			}
 			if dest == "" {
 				return m, nil
@@ -183,7 +260,9 @@ func (m moverModel) View() string {
 	for i := start; i < end; i++ {
 		entry := m.filtered[i]
 		label := entry
-		if favSet[expandHome(entry)] {
+		if entry == fileMgrEntry {
+			label = dimStyle.Render(entry)
+		} else if favSet[expandHome(entry)] {
 			label = entry + " " + favStyle.Render("(fav)")
 		}
 		if i == m.cursor {

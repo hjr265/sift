@@ -108,7 +108,7 @@ func (m resolverModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.resolve(ActionKeep)
 		case "m", "M":
 			m.moverActive = true
-			m.mover = newMoverModel(m.config.Favorites.Destinations)
+			m.mover = newMoverModel(m.config.Favorites.Destinations, m.config.FileManager)
 			m.mover.width = m.width
 			m.mover.height = m.height
 			return m, scanHomeDirs

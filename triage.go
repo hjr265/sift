@@ -20,14 +20,14 @@ type triageModel struct {
 	width        int
 	height       int
 	config       Config
-	mover        moverModel
-	moverActive  bool
-	tagger       taggerModel
-	taggerActive bool
-	cmds         commandsModel
-	cmdsActive   bool
-	lastTag      string // for R key (retag)
-	dupScanned   bool   // true after duplicate scan
+	mover          moverModel
+	moverActive    bool
+	tagger         taggerModel
+	taggerActive   bool
+	cmds           commandsModel
+	cmdsActive     bool
+	lastTag        string // for R key (retag)
+	dupScanned     bool   // true after duplicate scan
 }
 
 type triageDoneMsg struct{}
@@ -144,11 +144,33 @@ func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case moverCancelMsg:
 			m.moverActive = false
 			return m, nil
+		case moverFileMgrMsg:
+			m.moverActive = false
+			fmCmd := m.mover.fileMgrCmd
+			return m, launchFileManagerCmd(fmCmd)
+		case fileMgrResultMsg:
+			if msg.dest != "" {
+				return m.decideMove(msg.dest)
+			}
+			// File manager was cancelled or failed; reopen mover.
+			m.moverActive = true
+			m.mover = newMoverModel(m.config.Favorites.Destinations, m.config.FileManager)
+			m.mover.width = m.width
+			m.mover.height = m.height
+			return m, scanHomeDirs
 		default:
 			updated, cmd := m.mover.Update(msg)
 			m.mover = updated.(moverModel)
 			return m, cmd
 		}
+	}
+
+	// Handle file manager result when mover is not active (came back from suspend).
+	if msg, ok := msg.(fileMgrResultMsg); ok {
+		if msg.dest != "" {
+			return m.decideMove(msg.dest)
+		}
+		return m, nil
 	}
 
 	// When tagger overlay is active, delegate to it.
@@ -205,7 +227,7 @@ func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.decide(ActionSkip)
 		case "m", "M":
 			m.moverActive = true
-			m.mover = newMoverModel(m.config.Favorites.Destinations)
+			m.mover = newMoverModel(m.config.Favorites.Destinations, m.config.FileManager)
 			m.mover.width = m.width
 			m.mover.height = m.height
 			return m, scanHomeDirs
