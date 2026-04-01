@@ -54,7 +54,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		case "esc":
-			if m.state == stateTriage && !m.triage.moverActive && !m.triage.taggerActive {
+			if m.state == stateTriage && !m.triage.moverActive && !m.triage.taggerActive && !m.triage.cmdsActive {
 				if err := SaveState(m.dir, m.triage.state); err != nil {
 					m.err = err
 				}

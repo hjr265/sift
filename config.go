@@ -10,7 +10,6 @@ import (
 type Config struct {
 	DefaultDir        string   `toml:"default_dir"`
 	SkipResurfaceDays int      `toml:"skip_resurface_days"`
-	MaxHashFileSizeMB int      `toml:"max_hash_file_size_mb"`
 	DefaultDeleteMode string   `toml:"default_delete_mode"`
 	Favorites         favorites `toml:"favorites"`
 }
@@ -23,7 +22,6 @@ func DefaultConfig() Config {
 	return Config{
 		DefaultDir:        "~/Downloads",
 		SkipResurfaceDays: 30,
-		MaxHashFileSizeMB: 500,
 		DefaultDeleteMode: "trash",
 	}
 }

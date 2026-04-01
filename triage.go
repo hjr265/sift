@@ -2,11 +2,13 @@ package main
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type triageModel struct {
@@ -22,7 +24,10 @@ type triageModel struct {
 	moverActive  bool
 	tagger       taggerModel
 	taggerActive bool
+	cmds         commandsModel
+	cmdsActive   bool
 	lastTag      string // for R key (retag)
+	dupScanned   bool   // true after duplicate scan
 }
 
 type triageDoneMsg struct{}
@@ -71,18 +76,21 @@ func (m triageModel) Init() tea.Cmd {
 	return nil
 }
 
+func (m triageModel) advance() (triageModel, tea.Cmd) {
+	m.index++
+	if m.index >= len(m.files) {
+		return m, func() tea.Msg { return triageDoneMsg{} }
+	}
+	return m, nil
+}
+
 func (m triageModel) decide(action Action) (triageModel, tea.Cmd) {
 	file := m.files[m.index]
 	m.state.Decisions[file.Name] = Decision{
 		Action:    action,
 		DecidedAt: time.Now(),
 	}
-
-	m.index++
-	if m.index >= len(m.files) {
-		return m, func() tea.Msg { return triageDoneMsg{} }
-	}
-	return m, nil
+	return m.advance()
 }
 
 func (m triageModel) decideMove(dest string) (triageModel, tea.Cmd) {
@@ -92,12 +100,7 @@ func (m triageModel) decideMove(dest string) (triageModel, tea.Cmd) {
 		Dest:      dest,
 		DecidedAt: time.Now(),
 	}
-
-	m.index++
-	if m.index >= len(m.files) {
-		return m, func() tea.Msg { return triageDoneMsg{} }
-	}
-	return m, nil
+	return m.advance()
 }
 
 func (m triageModel) decideTag(tag string) (triageModel, tea.Cmd) {
@@ -124,11 +127,7 @@ func (m triageModel) decideTag(tag string) (triageModel, tea.Cmd) {
 	m.state.RecentTags = recent
 	m.lastTag = tag
 
-	m.index++
-	if m.index >= len(m.files) {
-		return m, func() tea.Msg { return triageDoneMsg{} }
-	}
-	return m, nil
+	return m.advance()
 }
 
 func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -168,6 +167,31 @@ func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// When commands overlay is active, delegate to it.
+	if m.cmdsActive {
+		switch msg := msg.(type) {
+		case cmdDupScanCompleteMsg:
+			m.cmdsActive = false
+			m.applyDupScanResults(msg.hashes)
+			return m, nil
+		case cmdSortByMsg:
+			m.cmdsActive = false
+			m.applySortOverride(msg.mode)
+			return m, nil
+		case cmdClearSkipsMsg:
+			m.cmdsActive = false
+			m.applyClearSkips()
+			return m, nil
+		case cmdCloseMsg:
+			m.cmdsActive = false
+			return m, nil
+		default:
+			updated, cmd := m.cmds.Update(msg)
+			m.cmds = updated.(commandsModel)
+			return m, cmd
+		}
+	}
+
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		switch msg.String() {
@@ -195,12 +219,85 @@ func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.lastTag != "" {
 				return m.decideTag(m.lastTag)
 			}
+		case ":":
+			m.cmdsActive = true
+			m.cmds = newCommandsModel(m.files, m.config)
+			m.cmds.width = m.width
+			m.cmds.height = m.height
+			return m, nil
 		case "q", "Q":
 			return m, func() tea.Msg { return triageDoneMsg{} }
 		}
 	}
 
 	return m, nil
+}
+
+func (m *triageModel) applyDupScanResults(hashes map[string]string) {
+	m.dupScanned = true
+	// Build hash -> first file name map.
+	hashToName := make(map[string]string)
+	for i := range m.files {
+		h, ok := hashes[m.files[i].Name]
+		if !ok || h == "" {
+			continue
+		}
+		m.files[i].Hash = h
+		if orig, exists := hashToName[h]; exists {
+			m.files[i].DupOf = orig
+			// Apply 2.0x multiplier (undo 1.5x if already a name dup).
+			if m.files[i].NameDupOf != "" {
+				m.files[i].Score = m.files[i].Score / 1.5 * 2.0
+			} else {
+				m.files[i].Score *= 2.0
+			}
+		} else {
+			hashToName[h] = m.files[i].Name
+		}
+	}
+
+	// Re-sort undecided files from current index onward.
+	remaining := m.files[m.index:]
+	sort.SliceStable(remaining, func(i, j int) bool {
+		return remaining[i].Score > remaining[j].Score
+	})
+}
+
+func (m *triageModel) applySortOverride(mode string) {
+	remaining := m.files[m.index:]
+	switch mode {
+	case "size":
+		sort.SliceStable(remaining, func(i, j int) bool {
+			return remaining[i].Size > remaining[j].Size
+		})
+	case "age":
+		sort.SliceStable(remaining, func(i, j int) bool {
+			return remaining[i].ModTime.Before(remaining[j].ModTime)
+		})
+	}
+}
+
+func (m *triageModel) applyClearSkips() {
+	// Remove skip decisions and re-add those files to pending.
+	var restored []FileInfo
+	fileLookup := make(map[string]FileInfo)
+	for _, f := range m.allFiles {
+		fileLookup[f.Name] = f
+	}
+	for name, d := range m.state.Decisions {
+		if d.Action == ActionSkip {
+			delete(m.state.Decisions, name)
+			if f, ok := fileLookup[name]; ok {
+				restored = append(restored, f)
+			}
+		}
+	}
+	m.files = append(m.files, restored...)
+	// Re-sort from current index.
+	remaining := m.files[m.index:]
+	sort.SliceStable(remaining, func(i, j int) bool {
+		return remaining[i].Score > remaining[j].Score
+	})
 }
 
 func (m triageModel) View() string {
@@ -265,7 +362,7 @@ func (m triageModel) View() string {
 	if m.lastTag != "" {
 		retagHint = "  [R] Retag: " + m.lastTag
 	}
-	hints := dimStyle.Render("[D] Trash  [X] Delete  [M] Move  [K] Keep  [S] Skip  [T] Tag" + retagHint + "  [Q] Done  [Esc] Quit")
+	hints := dimStyle.Render("[D] Trash  [X] Delete  [M] Move  [K] Keep  [S] Skip  [T] Tag" + retagHint + "  [:] Cmds  [Q] Done  [Esc] Quit")
 	hintsVis := lipgloss.Width(hints)
 	leftPad := (innerWidth - hintsVis) / 2
 	if leftPad < 0 {
@@ -303,16 +400,26 @@ func (m triageModel) View() string {
 		)
 	}
 
+	if m.cmdsActive {
+		overlay := m.cmds.View()
+		bg = lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, overlay,
+			lipgloss.WithWhitespaceChars(" "),
+		)
+	}
+
 	return bg
 }
 
 func padRight(s string, w int) string {
-	// Compute visible width using lipgloss.
 	vis := lipgloss.Width(s)
-	if vis >= w {
-		return s
+	if vis > w {
+		s = ansi.Truncate(s, w-1, "…")
+		vis = lipgloss.Width(s)
 	}
-	return s + strings.Repeat(" ", w-vis)
+	if vis < w {
+		s += strings.Repeat(" ", w-vis)
+	}
+	return s
 }
 
 func (m triageModel) renderEmpty() string {
@@ -326,8 +433,20 @@ func (m triageModel) renderEmpty() string {
 func (m triageModel) renderFileCard(f FileInfo, w, h int) string {
 	nameStyle := lipgloss.NewStyle().Bold(true)
 	dimStyle := lipgloss.NewStyle().Faint(true)
+	warnStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("11")) // yellow
+	hintStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("6"))             // cyan
 
 	var b strings.Builder
+
+	// Duplicate banners.
+	if f.DupOf != "" {
+		fmt.Fprintf(&b, " %s\n", warnStyle.Render("⚠ Exact duplicate of:"))
+		fmt.Fprintf(&b, "   %s\n\n", f.DupOf)
+	} else if f.NameDupOf != "" {
+		fmt.Fprintf(&b, " %s\n", hintStyle.Render("~ Possible duplicate of:"))
+		fmt.Fprintf(&b, "   %s\n\n", f.NameDupOf)
+	}
+
 	fmt.Fprintf(&b, " %s\n", nameStyle.Render(f.Name))
 	fmt.Fprintf(&b, " %s  %s\n", dimStyle.Render(FormatSize(f.Size)), dimStyle.Render(FormatAge(f.ModTime)))
 	fmt.Fprintf(&b, "\n")

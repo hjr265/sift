@@ -4,16 +4,39 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strings"
 	"time"
 )
 
 type FileInfo struct {
-	Path    string
-	Name    string
-	Size    int64
-	ModTime time.Time
-	Score   float64
+	Path      string
+	Name      string
+	Size      int64
+	ModTime   time.Time
+	Score     float64
+	Hash      string // SHA256, computed lazily
+	DupOf     string // name of exact duplicate original
+	NameDupOf string // name of name-similar file
+}
+
+// nameDupRe matches patterns like "file (1).pdf", "file (2).txt".
+var nameDupRe = regexp.MustCompile(`^(.+?)\s*\((\d+)\)(\.[^.]*)?$`)
+
+// stripCopySuffix returns the canonical name without a copy suffix.
+// "report (1).pdf" -> "report.pdf", "report.pdf" -> "report.pdf"
+func stripCopySuffix(name string) string {
+	m := nameDupRe.FindStringSubmatch(name)
+	if m == nil {
+		return name
+	}
+	return m[1] + m[3] // base + ext
+}
+
+// isCopyVariant returns true if the name has a (N) copy suffix.
+func isCopyVariant(name string) bool {
+	return nameDupRe.MatchString(name)
 }
 
 func ScanDir(dir string) ([]FileInfo, error) {
@@ -54,8 +77,57 @@ func ScanDir(dir string) ([]FileInfo, error) {
 		files = append(files, f)
 	}
 
+	// Detect name duplicates.
+	// Build a map from canonical name to list of indices.
+	canonical := make(map[string][]int)
+	for i, f := range files {
+		canon := strings.ToLower(stripCopySuffix(f.Name))
+		canonical[canon] = append(canonical[canon], i)
+	}
+	for _, indices := range canonical {
+		if len(indices) < 2 {
+			continue
+		}
+		// Find the "original" — the one without a (N) suffix, or the oldest.
+		origIdx := indices[0]
+		for _, idx := range indices {
+			if !isCopyVariant(files[idx].Name) {
+				origIdx = idx
+				break
+			}
+		}
+		for _, idx := range indices {
+			if idx != origIdx {
+				files[idx].NameDupOf = files[origIdx].Name
+			}
+		}
+	}
+
+	// Apply duplicate multiplier to score.
+	for i := range files {
+		if files[i].NameDupOf != "" {
+			files[i].Score *= 1.5
+		}
+		// Exact duplicate multiplier (2.0) is applied later when hash is known.
+	}
+
+	// Sort: highest score first.
+	// For name-duplicates with same canonical name: newer first, then (N) variant first.
 	sort.Slice(files, func(i, j int) bool {
-		return files[i].Score > files[j].Score
+		if files[i].Score != files[j].Score {
+			return files[i].Score > files[j].Score
+		}
+		// Same score: newer first.
+		if !files[i].ModTime.Equal(files[j].ModTime) {
+			return files[i].ModTime.After(files[j].ModTime)
+		}
+		// Same age: copy variant first.
+		ci := isCopyVariant(files[i].Name)
+		cj := isCopyVariant(files[j].Name)
+		if ci != cj {
+			return ci
+		}
+		return files[i].Name < files[j].Name
 	})
 
 	return files, nil
