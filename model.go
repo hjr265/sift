@@ -33,13 +33,24 @@ type model struct {
 type errMsg struct{ err error }
 
 func newModel(dir string, cfg Config, files []FileInfo, st *State) model {
-	return model{
+	m := model{
 		state:  stateTriage,
 		triage: newTriageModel(dir, files, st, cfg),
 		dir:    dir,
 		config: cfg,
 		files:  files,
 	}
+
+	// If unresolved tags exist from a previous session, start with tag resolution.
+	r := newResolverModel(st, files, cfg)
+	if r.HasUnresolved() {
+		r.width = m.width
+		r.height = m.height
+		m.resolver = r
+		m.state = stateResolve
+	}
+
+	return m
 }
 
 func (m model) Init() tea.Cmd {
