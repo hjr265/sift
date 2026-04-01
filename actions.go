@@ -1,20 +1,25 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 type CommitResult struct {
-	Applied int
-	Skipped int
-	Errors  []string
+	Applied    int
+	Skipped    int
+	Errors     []string
+	MovedDests []string // unique destinations that had successful moves
 }
 
-func CommitActions(dir string, state *State) CommitResult {
+func CommitActions(dir string, state *State, cfg *Config) CommitResult {
 	var result CommitResult
+	movedTo := make(map[string]bool)
 
 	for name, d := range state.Decisions {
 		path := filepath.Join(dir, name)
@@ -30,7 +35,12 @@ func CommitActions(dir string, state *State) CommitResult {
 			err = TrashFile(path)
 		case ActionDelete:
 			err = os.Remove(path)
-		case ActionKeep:
+		case ActionMove:
+			err = moveFile(path, d.Dest)
+			if err == nil {
+				movedTo[d.Dest] = true
+			}
+		case ActionKeep, ActionSkip:
 			// Nothing to do on disk.
 		default:
 			continue
@@ -43,7 +53,82 @@ func CommitActions(dir string, state *State) CommitResult {
 		}
 	}
 
+	// Auto-add new destinations to favorites.
+	for dest := range movedTo {
+		if cfg.AddFavorite(dest) {
+			result.MovedDests = append(result.MovedDests, dest)
+		}
+	}
+	if len(result.MovedDests) > 0 {
+		SaveConfig(*cfg)
+	}
+
 	return result
+}
+
+func moveFile(src, dest string) error {
+	dest = expandHome(dest)
+	if err := os.MkdirAll(dest, 0755); err != nil {
+		return err
+	}
+
+	destPath := filepath.Join(dest, filepath.Base(src))
+
+	// Handle name collision: append numeric suffix.
+	if fileExists(destPath) {
+		destPath = uniqueName(destPath)
+	}
+
+	err := os.Rename(src, destPath)
+	if err == nil {
+		return nil
+	}
+
+	// Fall back to copy+delete for cross-device moves.
+	var linkErr *os.LinkError
+	if errors.As(err, &linkErr) && errors.Is(linkErr.Err, syscall.EXDEV) {
+		return copyAndDelete(src, destPath)
+	}
+	return err
+}
+
+func uniqueName(path string) string {
+	ext := filepath.Ext(path)
+	base := path[:len(path)-len(ext)]
+	for i := 1; ; i++ {
+		candidate := fmt.Sprintf("%s (%d)%s", base, i, ext)
+		if !fileExists(candidate) {
+			return candidate
+		}
+	}
+}
+
+func copyAndDelete(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY, info.Mode())
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+
+	if _, err := io.Copy(out, in); err != nil {
+		os.Remove(dst)
+		return err
+	}
+	out.Close()
+	in.Close()
+
+	return os.Remove(src)
 }
 
 func FormatCommitResult(r CommitResult) string {

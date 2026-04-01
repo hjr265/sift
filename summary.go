@@ -51,8 +51,8 @@ func (m summaryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m summaryModel) View() string {
-	var trashCount, deleteCount, keepCount, skipCount int
-	var trashSize, deleteSize int64
+	var trashCount, deleteCount, keepCount, skipCount, moveCount int
+	var trashSize, deleteSize, moveSize int64
 
 	fileSizes := make(map[string]int64)
 	for _, f := range m.files {
@@ -74,6 +74,9 @@ func (m summaryModel) View() string {
 			keepCount++
 		case ActionSkip:
 			skipCount++
+		case ActionMove:
+			moveCount++
+			moveSize += size
 		}
 		grouped[d.Action] = append(grouped[d.Action], name)
 	}
@@ -97,6 +100,9 @@ func (m summaryModel) View() string {
 	if deleteCount > 0 {
 		lines = append(lines, lineStyle.Render(fmt.Sprintf("Delete    %d files   (%s)", deleteCount, FormatSize(deleteSize))))
 	}
+	if moveCount > 0 {
+		lines = append(lines, lineStyle.Render(fmt.Sprintf("Move      %d files   (%s)", moveCount, FormatSize(moveSize))))
+	}
 	if keepCount > 0 {
 		lines = append(lines, lineStyle.Render(fmt.Sprintf("Keep      %d files", keepCount)))
 	}
@@ -104,7 +110,7 @@ func (m summaryModel) View() string {
 		lines = append(lines, lineStyle.Render(fmt.Sprintf("Skip      %d files", skipCount)))
 	}
 
-	if trashCount == 0 && deleteCount == 0 && keepCount == 0 && skipCount == 0 {
+	if trashCount == 0 && deleteCount == 0 && moveCount == 0 && keepCount == 0 && skipCount == 0 {
 		lines = append(lines, lineStyle.Render("No decisions made."))
 		lines = append(lines, "")
 		lines = append(lines, dimStyle.Padding(0, 2).Render("Confirm and apply? [Y / N]"))
@@ -120,6 +126,7 @@ func (m summaryModel) View() string {
 	}{
 		{ActionTrash, "Trash"},
 		{ActionDelete, "Delete"},
+		{ActionMove, "Move"},
 		{ActionKeep, "Keep"},
 		{ActionSkip, "Skip"},
 	}
@@ -132,7 +139,13 @@ func (m summaryModel) View() string {
 		lines = append(lines, sectionStyle.Render(ao.label+":"))
 		for _, name := range names {
 			size := fileSizes[name]
-			lines = append(lines, lineStyle.Render(fmt.Sprintf("  %s  %s", name, dimStyle.Render(FormatSize(size)))))
+			detail := dimStyle.Render(FormatSize(size))
+			if ao.action == ActionMove {
+				if d, ok := m.state.Decisions[name]; ok && d.Dest != "" {
+					detail = dimStyle.Render(FormatSize(size) + " -> " + d.Dest)
+				}
+			}
+			lines = append(lines, lineStyle.Render(fmt.Sprintf("  %s  %s", name, detail)))
 		}
 		lines = append(lines, "")
 	}

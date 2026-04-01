@@ -10,14 +10,16 @@ import (
 )
 
 type triageModel struct {
-	dir      string
-	allFiles []FileInfo // all scanned files, for size lookups
-	files    []FileInfo // pending files only
-	index    int
-	state    *State
-	width    int
-	height   int
-	config   Config
+	dir         string
+	allFiles    []FileInfo // all scanned files, for size lookups
+	files       []FileInfo // pending files only
+	index       int
+	state       *State
+	width       int
+	height      int
+	config      Config
+	mover       moverModel
+	moverActive bool
 }
 
 type triageDoneMsg struct{}
@@ -74,9 +76,40 @@ func (m triageModel) decide(action Action) (triageModel, tea.Cmd) {
 	return m, nil
 }
 
+func (m triageModel) decideMove(dest string) (triageModel, tea.Cmd) {
+	file := m.files[m.index]
+	m.state.Decisions[file.Name] = Decision{
+		Action:    ActionMove,
+		Dest:      dest,
+		DecidedAt: time.Now(),
+	}
+
+	m.index++
+	if m.index >= len(m.files) {
+		return m, func() tea.Msg { return triageDoneMsg{} }
+	}
+	return m, nil
+}
+
 func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if len(m.files) == 0 {
 		return m, nil
+	}
+
+	// When mover overlay is active, delegate to it.
+	if m.moverActive {
+		switch msg := msg.(type) {
+		case moverPickedMsg:
+			m.moverActive = false
+			return m.decideMove(msg.dest)
+		case moverCancelMsg:
+			m.moverActive = false
+			return m, nil
+		default:
+			updated, cmd := m.mover.Update(msg)
+			m.mover = updated.(moverModel)
+			return m, cmd
+		}
 	}
 
 	switch msg := msg.(type) {
@@ -90,6 +123,12 @@ func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.decide(ActionDelete)
 		case "s", "S":
 			return m.decide(ActionSkip)
+		case "m", "M":
+			m.moverActive = true
+			m.mover = newMoverModel(m.config.Favorites.Destinations)
+			m.mover.width = m.width
+			m.mover.height = m.height
+			return m, scanHomeDirs
 		case "q", "Q":
 			return m, func() tea.Msg { return triageDoneMsg{} }
 		}
@@ -134,7 +173,16 @@ func (m triageModel) View() string {
 
 	hints := m.renderKeyHints(width)
 
-	return lipgloss.JoinVertical(lipgloss.Left, mainRow, hints)
+	bg := lipgloss.JoinVertical(lipgloss.Left, mainRow, hints)
+
+	if m.moverActive {
+		overlay := m.mover.View()
+		bg = lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, overlay,
+			lipgloss.WithWhitespaceChars(" "),
+		)
+	}
+
+	return bg
 }
 
 func (m triageModel) renderEmpty() string {
@@ -169,8 +217,8 @@ func (m triageModel) renderSidebar(w, h int) string {
 	dimStyle := lipgloss.NewStyle().Faint(true)
 	headerStyle := lipgloss.NewStyle().Bold(true)
 
-	var trashCount, deleteCount, keepCount, skipCount int
-	var trashSize, deleteSize, keepSize, skipSize int64
+	var trashCount, deleteCount, keepCount, skipCount, moveCount int
+	var trashSize, deleteSize, keepSize, skipSize, moveSize int64
 
 	fileSizes := make(map[string]int64)
 	for _, f := range m.allFiles {
@@ -192,6 +240,9 @@ func (m triageModel) renderSidebar(w, h int) string {
 		case ActionSkip:
 			skipCount++
 			skipSize += size
+		case ActionMove:
+			moveCount++
+			moveSize += size
 		}
 	}
 
@@ -199,7 +250,7 @@ func (m triageModel) renderSidebar(w, h int) string {
 	fmt.Fprintf(&b, "%s\n\n", headerStyle.Render("Stats"))
 
 	remaining := len(m.files) - m.index
-	decided := trashCount + deleteCount + keepCount + skipCount
+	decided := trashCount + deleteCount + keepCount + skipCount + moveCount
 	fmt.Fprintf(&b, "Remaining  %s\n", dimStyle.Render(fmt.Sprintf("%d", remaining)))
 	fmt.Fprintf(&b, "Decided    %s\n", dimStyle.Render(fmt.Sprintf("%d", decided)))
 	fmt.Fprintf(&b, "\n")
@@ -209,6 +260,9 @@ func (m triageModel) renderSidebar(w, h int) string {
 	}
 	if deleteCount > 0 {
 		fmt.Fprintf(&b, "Delete  %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", deleteCount)), dimStyle.Render(FormatSize(deleteSize)))
+	}
+	if moveCount > 0 {
+		fmt.Fprintf(&b, "Move    %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", moveCount)), dimStyle.Render(FormatSize(moveSize)))
 	}
 	if keepCount > 0 {
 		fmt.Fprintf(&b, "Keep    %s  %s\n", dimStyle.Render(fmt.Sprintf("%3d", keepCount)), dimStyle.Render(FormatSize(keepSize)))
@@ -236,7 +290,7 @@ func (m triageModel) renderSidebar(w, h int) string {
 
 func (m triageModel) renderKeyHints(w int) string {
 	dimStyle := lipgloss.NewStyle().Faint(true)
-	content := dimStyle.Render("[D] Trash  [X] Delete  [K] Keep  [S] Skip  [Q] Done  [Esc] Save & Quit")
+	content := dimStyle.Render("[D] Trash  [X] Delete  [M] Move  [K] Keep  [S] Skip  [Q] Done  [Esc] Save & Quit")
 
 	style := lipgloss.NewStyle().
 		Width(w - 2).

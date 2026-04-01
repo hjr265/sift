@@ -52,7 +52,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		case "esc":
-			if m.state == stateTriage {
+			if m.state == stateTriage && !m.triage.moverActive {
 				if err := SaveState(m.dir, m.triage.state); err != nil {
 					m.err = err
 				}
@@ -75,7 +75,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case commitMsg:
-		result := CommitActions(m.dir, m.triage.state)
+		result := CommitActions(m.dir, m.triage.state, &m.config)
 		m.result = &result
 		// Keep skip and keep decisions in state; clear the rest.
 		remaining := make(map[string]Decision)
