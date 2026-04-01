@@ -16,24 +16,41 @@ type triageModel struct {
 	state  *State
 	width  int
 	height int
+	config Config
 }
 
 type triageDoneMsg struct{}
 
-func newTriageModel(dir string, files []FileInfo, st *State) triageModel {
-	// Filter out files that already have a decision.
+func newTriageModel(dir string, files []FileInfo, st *State, cfg Config) triageModel {
+	now := time.Now()
+	resurface := cfg.SkipResurfaceDays
+	if resurface <= 0 {
+		resurface = 30
+	}
+
+	// Filter out files that already have a decision,
+	// except skips that have resurfaced.
 	var pending []FileInfo
 	for _, f := range files {
-		if _, ok := st.Decisions[f.Name]; ok {
+		d, ok := st.Decisions[f.Name]
+		if !ok {
+			pending = append(pending, f)
 			continue
 		}
-		pending = append(pending, f)
+		if d.Action == ActionSkip {
+			daysSince := now.Sub(d.DecidedAt).Hours() / 24
+			if daysSince >= float64(resurface) {
+				delete(st.Decisions, f.Name)
+				pending = append(pending, f)
+			}
+		}
 	}
 
 	return triageModel{
-		dir:   dir,
-		files: pending,
-		state: st,
+		dir:    dir,
+		files:  pending,
+		state:  st,
+		config: cfg,
 	}
 }
 
@@ -69,6 +86,8 @@ func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.decide(ActionTrash)
 		case "x", "X":
 			return m.decide(ActionDelete)
+		case "s", "S":
+			return m.decide(ActionSkip)
 		case "q", "Q":
 			return m, func() tea.Msg { return triageDoneMsg{} }
 		}
@@ -126,5 +145,5 @@ func (m triageModel) renderStatusBar() string {
 
 func (m triageModel) renderKeyHints() string {
 	style := lipgloss.NewStyle().Faint(true)
-	return style.Render("  [K] Keep  [D] Trash  [X] Delete  [Q] Done  [Esc] Save & Quit")
+	return style.Render("  [K] Keep  [D] Trash  [X] Delete  [S] Skip  [Q] Done  [Esc] Save & Quit")
 }

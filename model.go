@@ -31,7 +31,7 @@ type errMsg struct{ err error }
 func newModel(dir string, cfg Config, files []FileInfo, st *State) model {
 	return model{
 		state:  stateTriage,
-		triage: newTriageModel(dir, files, st),
+		triage: newTriageModel(dir, files, st, cfg),
 		dir:    dir,
 		config: cfg,
 		files:  files,
@@ -77,8 +77,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case commitMsg:
 		result := CommitActions(m.dir, m.triage.state)
 		m.result = &result
-		// Clear decisions after commit so state file doesn't keep stale entries.
-		m.triage.state.Decisions = make(map[string]Decision)
+		// Keep skip and keep decisions in state; clear the rest.
+		remaining := make(map[string]Decision)
+		for name, d := range m.triage.state.Decisions {
+			if d.Action == ActionSkip || d.Action == ActionKeep {
+				remaining[name] = d
+			}
+		}
+		m.triage.state.Decisions = remaining
 		if err := SaveState(m.dir, m.triage.state); err != nil {
 			m.err = err
 		}

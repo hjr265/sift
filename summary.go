@@ -51,7 +51,7 @@ func (m summaryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m summaryModel) View() string {
-	var trashCount, deleteCount, keepCount int
+	var trashCount, deleteCount, keepCount, skipCount int
 	var trashSize, deleteSize int64
 
 	fileSizes := make(map[string]int64)
@@ -72,6 +72,8 @@ func (m summaryModel) View() string {
 			deleteSize += size
 		case ActionKeep:
 			keepCount++
+		case ActionSkip:
+			skipCount++
 		}
 		grouped[d.Action] = append(grouped[d.Action], name)
 	}
@@ -98,8 +100,11 @@ func (m summaryModel) View() string {
 	if keepCount > 0 {
 		lines = append(lines, lineStyle.Render(fmt.Sprintf("Keep      %d files", keepCount)))
 	}
+	if skipCount > 0 {
+		lines = append(lines, lineStyle.Render(fmt.Sprintf("Skip      %d files", skipCount)))
+	}
 
-	if trashCount == 0 && deleteCount == 0 && keepCount == 0 {
+	if trashCount == 0 && deleteCount == 0 && keepCount == 0 && skipCount == 0 {
 		lines = append(lines, lineStyle.Render("No decisions made."))
 		lines = append(lines, "")
 		lines = append(lines, dimStyle.Padding(0, 2).Render("Confirm and apply? [Y / N]"))
@@ -116,6 +121,7 @@ func (m summaryModel) View() string {
 		{ActionTrash, "Trash"},
 		{ActionDelete, "Delete"},
 		{ActionKeep, "Keep"},
+		{ActionSkip, "Skip"},
 	}
 
 	for _, ao := range actionOrder {
