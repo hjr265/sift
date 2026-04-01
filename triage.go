@@ -10,16 +10,19 @@ import (
 )
 
 type triageModel struct {
-	dir         string
-	allFiles    []FileInfo // all scanned files, for size lookups
-	files       []FileInfo // pending files only
-	index       int
-	state       *State
-	width       int
-	height      int
-	config      Config
-	mover       moverModel
-	moverActive bool
+	dir          string
+	allFiles     []FileInfo // all scanned files, for size lookups
+	files        []FileInfo // pending files only
+	index        int
+	state        *State
+	width        int
+	height       int
+	config       Config
+	mover        moverModel
+	moverActive  bool
+	tagger       taggerModel
+	taggerActive bool
+	lastTag      string // for R key (retag)
 }
 
 type triageDoneMsg struct{}
@@ -49,12 +52,18 @@ func newTriageModel(dir string, files []FileInfo, st *State, cfg Config) triageM
 		}
 	}
 
+	var lastTag string
+	if len(st.RecentTags) > 0 {
+		lastTag = st.RecentTags[0]
+	}
+
 	return triageModel{
 		dir:      dir,
 		allFiles: files,
 		files:    pending,
 		state:    st,
 		config:   cfg,
+		lastTag:  lastTag,
 	}
 }
 
@@ -91,6 +100,37 @@ func (m triageModel) decideMove(dest string) (triageModel, tea.Cmd) {
 	return m, nil
 }
 
+func (m triageModel) decideTag(tag string) (triageModel, tea.Cmd) {
+	file := m.files[m.index]
+	m.state.Decisions[file.Name] = Decision{
+		Action:    ActionTag,
+		Tag:       tag,
+		DecidedAt: time.Now(),
+	}
+
+	// Update tags map.
+	if m.state.Tags == nil {
+		m.state.Tags = make(map[string][]string)
+	}
+	m.state.Tags[tag] = append(m.state.Tags[tag], file.Name)
+
+	// Update recent tags: move this tag to front.
+	recent := []string{tag}
+	for _, t := range m.state.RecentTags {
+		if t != tag {
+			recent = append(recent, t)
+		}
+	}
+	m.state.RecentTags = recent
+	m.lastTag = tag
+
+	m.index++
+	if m.index >= len(m.files) {
+		return m, func() tea.Msg { return triageDoneMsg{} }
+	}
+	return m, nil
+}
+
 func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if len(m.files) == 0 {
 		return m, nil
@@ -112,6 +152,22 @@ func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// When tagger overlay is active, delegate to it.
+	if m.taggerActive {
+		switch msg := msg.(type) {
+		case tagPickedMsg:
+			m.taggerActive = false
+			return m.decideTag(msg.tag)
+		case tagCancelMsg:
+			m.taggerActive = false
+			return m, nil
+		default:
+			updated, cmd := m.tagger.Update(msg)
+			m.tagger = updated.(taggerModel)
+			return m, cmd
+		}
+	}
+
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
 		switch msg.String() {
@@ -129,6 +185,16 @@ func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.mover.width = m.width
 			m.mover.height = m.height
 			return m, scanHomeDirs
+		case "t", "T":
+			m.taggerActive = true
+			m.tagger = newTaggerModel(m.state)
+			m.tagger.width = m.width
+			m.tagger.height = m.height
+			return m, nil
+		case "r", "R":
+			if m.lastTag != "" {
+				return m.decideTag(m.lastTag)
+			}
 		case "q", "Q":
 			return m, func() tea.Msg { return triageDoneMsg{} }
 		}
@@ -195,7 +261,11 @@ func (m triageModel) View() string {
 
 	// Hints row.
 	dimStyle := lipgloss.NewStyle().Faint(true)
-	hints := dimStyle.Render("[D] Trash  [X] Delete  [M] Move  [K] Keep  [S] Skip  [Q] Done  [Esc] Save & Quit")
+	retagHint := ""
+	if m.lastTag != "" {
+		retagHint = "  [R] Retag: " + m.lastTag
+	}
+	hints := dimStyle.Render("[D] Trash  [X] Delete  [M] Move  [K] Keep  [S] Skip  [T] Tag" + retagHint + "  [Q] Done  [Esc] Quit")
 	hintsVis := lipgloss.Width(hints)
 	leftPad := (innerWidth - hintsVis) / 2
 	if leftPad < 0 {
@@ -221,6 +291,13 @@ func (m triageModel) View() string {
 
 	if m.moverActive {
 		overlay := m.mover.View()
+		bg = lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, overlay,
+			lipgloss.WithWhitespaceChars(" "),
+		)
+	}
+
+	if m.taggerActive {
+		overlay := m.tagger.View()
 		bg = lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, overlay,
 			lipgloss.WithWhitespaceChars(" "),
 		)
@@ -293,6 +370,39 @@ func (m triageModel) renderSidebar(w, h int) string {
 	}
 
 	var b strings.Builder
+
+	// Tag piles section.
+	if len(m.state.Tags) > 0 {
+		fmt.Fprintf(&b, " %s\n\n", headerStyle.Render("Tags"))
+
+		// Show tags ordered by RecentTags, then any remaining.
+		shown := make(map[string]bool)
+		for _, tag := range m.state.RecentTags {
+			files := m.state.Tags[tag]
+			if len(files) == 0 {
+				continue
+			}
+			var tagSize int64
+			for _, name := range files {
+				tagSize += fileSizes[name]
+			}
+			fmt.Fprintf(&b, " %-12s %s  %s\n", tag, dimStyle.Render(fmt.Sprintf("%d", len(files))), dimStyle.Render(FormatSize(tagSize)))
+			shown[tag] = true
+		}
+		for tag, files := range m.state.Tags {
+			if shown[tag] || len(files) == 0 {
+				continue
+			}
+			var tagSize int64
+			for _, name := range files {
+				tagSize += fileSizes[name]
+			}
+			fmt.Fprintf(&b, " %-12s %s  %s\n", tag, dimStyle.Render(fmt.Sprintf("%d", len(files))), dimStyle.Render(FormatSize(tagSize)))
+		}
+		fmt.Fprintf(&b, "\n")
+	}
+
+	// Stats section.
 	fmt.Fprintf(&b, " %s\n\n", headerStyle.Render("Stats"))
 
 	remaining := len(m.files) - m.index

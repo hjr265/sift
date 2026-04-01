@@ -50,6 +50,15 @@ func (m summaryModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m summaryModel) resolveAction(d Decision) (Action, string) {
+	if d.Action == ActionTag && d.Tag != "" {
+		if res, ok := m.state.TagResolutions[d.Tag]; ok {
+			return res.Action, res.Dest
+		}
+	}
+	return d.Action, d.Dest
+}
+
 func (m summaryModel) View() string {
 	var trashCount, deleteCount, keepCount, skipCount, moveCount int
 	var trashSize, deleteSize, moveSize int64
@@ -59,11 +68,12 @@ func (m summaryModel) View() string {
 		fileSizes[f.Name] = f.Size
 	}
 
-	// Group files by action for the detail list.
+	// Count effective actions (resolving tags to their resolved action).
 	grouped := map[Action][]string{}
 	for name, d := range m.state.Decisions {
 		size := fileSizes[name]
-		switch d.Action {
+		action, _ := m.resolveAction(d)
+		switch action {
 		case ActionTrash:
 			trashCount++
 			trashSize += size
@@ -78,7 +88,9 @@ func (m summaryModel) View() string {
 			moveCount++
 			moveSize += size
 		}
-		grouped[d.Action] = append(grouped[d.Action], name)
+		if d.Action != ActionTag {
+			grouped[d.Action] = append(grouped[d.Action], name)
+		}
 	}
 	for _, names := range grouped {
 		sort.Strings(names)
@@ -110,14 +122,15 @@ func (m summaryModel) View() string {
 		lines = append(lines, lineStyle.Render(fmt.Sprintf("Skip      %d files", skipCount)))
 	}
 
-	if trashCount == 0 && deleteCount == 0 && moveCount == 0 && keepCount == 0 && skipCount == 0 {
+	total := trashCount + deleteCount + moveCount + keepCount + skipCount
+	if total == 0 {
 		lines = append(lines, lineStyle.Render("No decisions made."))
 		lines = append(lines, "")
 		lines = append(lines, dimStyle.Padding(0, 2).Render("Confirm and apply? [Y / N]"))
 		return strings.Join(lines, "\n")
 	}
 
-	// Detail list grouped by action.
+	// Detail list: direct actions first, then tags.
 	lines = append(lines, "")
 
 	actionOrder := []struct {
@@ -150,14 +163,38 @@ func (m summaryModel) View() string {
 		lines = append(lines, "")
 	}
 
+	// Tag groups.
+	for _, tag := range m.state.RecentTags {
+		files := m.state.Tags[tag]
+		if len(files) == 0 {
+			continue
+		}
+		res, ok := m.state.TagResolutions[tag]
+		resLabel := "unresolved"
+		if ok {
+			resLabel = string(res.Action)
+			if res.Action == ActionMove && res.Dest != "" {
+				resLabel += " -> " + res.Dest
+			}
+		}
+		lines = append(lines, sectionStyle.Render(fmt.Sprintf("Tag \"%s\" (%s):", tag, resLabel)))
+		sorted := make([]string, len(files))
+		copy(sorted, files)
+		sort.Strings(sorted)
+		for _, name := range sorted {
+			size := fileSizes[name]
+			lines = append(lines, lineStyle.Render(fmt.Sprintf("  %s  %s", name, dimStyle.Render(FormatSize(size)))))
+		}
+		lines = append(lines, "")
+	}
+
 	lines = append(lines, dimStyle.Padding(0, 2).Render("Confirm and apply? [Y / N]  |  Scroll: Up/Down"))
 
-	// Apply scrolling: reserve space for visible area.
+	// Apply scrolling.
 	visible := m.height
 	if visible <= 0 {
 		visible = 30
 	}
-	// Clamp scroll.
 	maxScroll := len(lines) - visible
 	if maxScroll < 0 {
 		maxScroll = 0

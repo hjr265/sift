@@ -29,16 +29,29 @@ func CommitActions(dir string, state *State, cfg *Config) CommitResult {
 			continue
 		}
 
+		// For tagged files, resolve to the tag's action.
+		action := d.Action
+		dest := d.Dest
+		if action == ActionTag && d.Tag != "" {
+			if res, ok := state.TagResolutions[d.Tag]; ok {
+				action = res.Action
+				dest = res.Dest
+			} else {
+				// Unresolved tag — skip.
+				continue
+			}
+		}
+
 		var err error
-		switch d.Action {
+		switch action {
 		case ActionTrash:
 			err = TrashFile(path)
 		case ActionDelete:
 			err = os.Remove(path)
 		case ActionMove:
-			err = moveFile(path, d.Dest)
+			err = moveFile(path, dest)
 			if err == nil {
-				movedTo[d.Dest] = true
+				movedTo[dest] = true
 			}
 		case ActionKeep, ActionSkip:
 			// Nothing to do on disk.

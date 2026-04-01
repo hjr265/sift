@@ -10,20 +10,22 @@ type appState int
 
 const (
 	stateTriage appState = iota
+	stateResolve
 	stateSummary
 )
 
 type model struct {
-	state   appState
-	triage  triageModel
-	summary summaryModel
-	dir     string
-	config  Config
-	files   []FileInfo
-	width   int
-	height  int
-	result  *CommitResult
-	err     error
+	state    appState
+	triage   triageModel
+	resolver resolverModel
+	summary  summaryModel
+	dir      string
+	config   Config
+	files    []FileInfo
+	width    int
+	height   int
+	result   *CommitResult
+	err      error
 }
 
 type errMsg struct{ err error }
@@ -52,7 +54,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		case "esc":
-			if m.state == stateTriage && !m.triage.moverActive {
+			if m.state == stateTriage && !m.triage.moverActive && !m.triage.taggerActive {
+				if err := SaveState(m.dir, m.triage.state); err != nil {
+					m.err = err
+				}
+				return m, tea.Quit
+			}
+			if m.state == stateResolve && !m.resolver.moverActive {
 				if err := SaveState(m.dir, m.triage.state); err != nil {
 					m.err = err
 				}
@@ -65,10 +73,28 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		m.triage.width = msg.Width
 		m.triage.height = msg.Height
+		m.resolver.width = msg.Width
+		m.resolver.height = msg.Height
 		m.summary.height = msg.Height
 		return m, nil
 
 	case triageDoneMsg:
+		// After triage, go to tag resolution if there are unresolved tags.
+		r := newResolverModel(m.triage.state, m.files, m.config)
+		r.width = m.width
+		r.height = m.height
+		m.resolver = r
+		if r.HasUnresolved() {
+			m.state = stateResolve
+			return m, nil
+		}
+		// No tags to resolve, go straight to summary.
+		m.state = stateSummary
+		m.summary = newSummaryModel(m.dir, m.files, m.triage.state)
+		m.summary.height = m.height
+		return m, nil
+
+	case resolveDoneMsg:
 		m.state = stateSummary
 		m.summary = newSummaryModel(m.dir, m.files, m.triage.state)
 		m.summary.height = m.height
@@ -85,6 +111,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.triage.state.Decisions = remaining
+		// Clear resolved tags and tag maps after commit.
+		m.triage.state.Tags = make(map[string][]string)
+		m.triage.state.TagResolutions = make(map[string]TagResolution)
 		if err := SaveState(m.dir, m.triage.state); err != nil {
 			m.err = err
 		}
@@ -95,6 +124,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case stateTriage:
 		updated, cmd := m.triage.Update(msg)
 		m.triage = updated.(triageModel)
+		return m, cmd
+	case stateResolve:
+		updated, cmd := m.resolver.Update(msg)
+		m.resolver = updated.(resolverModel)
 		return m, cmd
 	case stateSummary:
 		updated, cmd := m.summary.Update(msg)
@@ -124,6 +157,8 @@ func (m model) View() string {
 	switch m.state {
 	case stateTriage:
 		return m.triage.View()
+	case stateResolve:
+		return m.resolver.View()
 	case stateSummary:
 		return m.summary.View()
 	default:
