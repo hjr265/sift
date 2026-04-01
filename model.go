@@ -12,20 +12,22 @@ const (
 	stateTriage appState = iota
 	stateResolve
 	stateSummary
+	stateConflicts
 )
 
 type model struct {
-	state    appState
-	triage   triageModel
-	resolver resolverModel
-	summary  summaryModel
-	dir      string
-	config   Config
-	files    []FileInfo
-	width    int
-	height   int
-	result   *CommitResult
-	err      error
+	state     appState
+	triage    triageModel
+	resolver  resolverModel
+	summary   summaryModel
+	conflicts conflictModel
+	dir       string
+	config    Config
+	files     []FileInfo
+	width     int
+	height    int
+	result    *CommitResult
+	err       error
 }
 
 type errMsg struct{ err error }
@@ -101,7 +103,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case commitMsg:
-		result := CommitActions(m.dir, m.triage.state, &m.config)
+		// Check for move conflicts before committing.
+		conflicts := detectMoveConflicts(m.dir, m.triage.state)
+		if len(conflicts) > 0 {
+			m.state = stateConflicts
+			m.conflicts = newConflictModel(conflicts)
+			m.conflicts.width = m.width
+			m.conflicts.height = m.height
+			return m, nil
+		}
+		return m, m.doCommit(nil)
+
+	case conflictsDoneMsg:
+		return m, m.doCommit(msg.resolutions)
+
+	case doCommitMsg:
+		result := CommitActions(m.dir, m.triage.state, &m.config, msg.resolutions)
 		m.result = &result
 		// Keep skip and keep decisions in state; clear the rest.
 		remaining := make(map[string]Decision)
@@ -133,9 +150,23 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		updated, cmd := m.summary.Update(msg)
 		m.summary = updated.(summaryModel)
 		return m, cmd
+	case stateConflicts:
+		updated, cmd := m.conflicts.Update(msg)
+		m.conflicts = updated.(conflictModel)
+		return m, cmd
 	}
 
 	return m, nil
+}
+
+func (m model) doCommit(moveResolutions map[string]MoveResolution) tea.Cmd {
+	return func() tea.Msg {
+		return doCommitMsg{resolutions: moveResolutions}
+	}
+}
+
+type doCommitMsg struct {
+	resolutions map[string]MoveResolution
 }
 
 func (m model) View() string {
@@ -161,6 +192,8 @@ func (m model) View() string {
 		return m.resolver.View()
 	case stateSummary:
 		return m.summary.View()
+	case stateConflicts:
+		return m.conflicts.View()
 	default:
 		return ""
 	}

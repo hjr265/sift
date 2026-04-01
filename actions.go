@@ -17,7 +17,7 @@ type CommitResult struct {
 	MovedDests []string // unique destinations that had successful moves
 }
 
-func CommitActions(dir string, state *State, cfg *Config) CommitResult {
+func CommitActions(dir string, state *State, cfg *Config, moveResolutions map[string]MoveResolution) CommitResult {
 	var result CommitResult
 	movedTo := make(map[string]bool)
 
@@ -49,7 +49,12 @@ func CommitActions(dir string, state *State, cfg *Config) CommitResult {
 		case ActionDelete:
 			err = os.Remove(path)
 		case ActionMove:
-			err = moveFile(path, dest)
+			res := moveResolutions[name]
+			if res == ResLeave {
+				// User chose to leave the file in place.
+				continue
+			}
+			err = moveFileWithResolution(path, dest, res)
 			if err == nil {
 				movedTo[dest] = true
 			}
@@ -79,7 +84,7 @@ func CommitActions(dir string, state *State, cfg *Config) CommitResult {
 	return result
 }
 
-func moveFile(src, dest string) error {
+func moveFileWithResolution(src, dest string, res MoveResolution) error {
 	dest = expandHome(dest)
 	if err := os.MkdirAll(dest, 0755); err != nil {
 		return err
@@ -87,9 +92,18 @@ func moveFile(src, dest string) error {
 
 	destPath := filepath.Join(dest, filepath.Base(src))
 
-	// Handle name collision: append numeric suffix.
 	if fileExists(destPath) {
-		destPath = uniqueName(destPath)
+		switch res {
+		case ResOverwrite:
+			if err := os.Remove(destPath); err != nil {
+				return err
+			}
+		case ResRename:
+			destPath = uniqueName(destPath)
+		default:
+			// Default to rename for safety if no resolution was set.
+			destPath = uniqueName(destPath)
+		}
 	}
 
 	err := os.Rename(src, destPath)
