@@ -3,9 +3,11 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -22,12 +24,15 @@ var commandList = []command{
 	{name: "large", desc: "Find large files"},
 	{name: "old", desc: "Find old files"},
 	{name: "clear-skips", desc: "Clear skips"},
+	{name: "export", desc: "Export session report"},
 }
 
 type commandsModel struct {
 	cursor   int
 	files    []FileInfo
 	config   Config
+	state    *State
+	dir      string
 	width    int
 	height   int
 	scanning bool
@@ -42,6 +47,7 @@ type cmdDupScanCompleteMsg struct {
 }
 type cmdSortByMsg struct{ mode string }
 type cmdClearSkipsMsg struct{}
+type cmdExportDoneMsg struct{ path string }
 
 // Progress message for hashing.
 type cmdDupProgressMsg struct {
@@ -50,10 +56,12 @@ type cmdDupProgressMsg struct {
 	hashes map[string]string
 }
 
-func newCommandsModel(files []FileInfo, cfg Config) commandsModel {
+func newCommandsModel(files []FileInfo, cfg Config, state *State, dir string) commandsModel {
 	return commandsModel{
 		files:  files,
 		config: cfg,
+		state:  state,
+		dir:    dir,
 	}
 }
 
@@ -117,6 +125,11 @@ func (m commandsModel) execute() (commandsModel, tea.Cmd) {
 		return m, func() tea.Msg { return cmdSortByMsg{mode: "age"} }
 	case "clear-skips":
 		return m, func() tea.Msg { return cmdClearSkipsMsg{} }
+	case "export":
+		state := m.state
+		dir := m.dir
+		allFiles := m.files
+		return m, exportReportCmd(dir, state, allFiles)
 	}
 	return m, func() tea.Msg { return cmdCloseMsg{} }
 }
@@ -169,6 +182,55 @@ func hashFile(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func exportReportCmd(dir string, state *State, files []FileInfo) tea.Cmd {
+	return func() tea.Msg {
+		fileSizes := make(map[string]int64)
+		for _, f := range files {
+			fileSizes[f.Name] = f.Size
+		}
+
+		type reportEntry struct {
+			File   string `json:"file"`
+			Action string `json:"action"`
+			Tag    string `json:"tag,omitempty"`
+			Dest   string `json:"dest,omitempty"`
+			Size   int64  `json:"size"`
+		}
+
+		var entries []reportEntry
+		for name, d := range state.Decisions {
+			e := reportEntry{
+				File:   name,
+				Action: string(d.Action),
+				Size:   fileSizes[name],
+			}
+			if d.Action == ActionTag {
+				e.Tag = d.Tag
+				if res, ok := state.TagResolutions[d.Tag]; ok {
+					e.Action = fmt.Sprintf("tag:%s:%s", d.Tag, res.Action)
+					e.Dest = res.Dest
+				}
+			}
+			if d.Action == ActionMove {
+				e.Dest = d.Dest
+			}
+			entries = append(entries, e)
+		}
+
+		data, err := json.MarshalIndent(entries, "", "  ")
+		if err != nil {
+			return cmdCloseMsg{}
+		}
+
+		reportPath := filepath.Join(dir, "sift-report.json")
+		if err := os.WriteFile(reportPath, data, 0644); err != nil {
+			return cmdCloseMsg{}
+		}
+
+		return cmdExportDoneMsg{path: reportPath}
+	}
 }
 
 func (m commandsModel) View() string {

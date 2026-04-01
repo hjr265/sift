@@ -204,6 +204,9 @@ func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cmdsActive = false
 			m.applyClearSkips()
 			return m, nil
+		case cmdExportDoneMsg:
+			m.cmdsActive = false
+			return m, nil
 		case cmdCloseMsg:
 			m.cmdsActive = false
 			return m, nil
@@ -243,7 +246,7 @@ func (m triageModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case ":":
 			m.cmdsActive = true
-			m.cmds = newCommandsModel(m.files, m.config)
+			m.cmds = newCommandsModel(m.files, m.config, m.state, m.dir)
 			m.cmds.width = m.width
 			m.cmds.height = m.height
 			return m, nil
